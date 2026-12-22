@@ -658,6 +658,8 @@ EOF
     if [[ "${FILES_STATUS[$desktop_file]}" == "needs_create" || "$REFRESH_APP_ARTIFACTS" == "1" ]]; then
         echo "Создаю desktop-файл: $desktop_file"
         mkdir -p "$(dirname "$desktop_file")"
+        # Файл мог остаться root-owned от прежней sudo-установки — удаляем перед созданием
+        rm -f "$desktop_file" 2>/dev/null || run_as_root rm -f "$desktop_file"
         cat > "$desktop_file" <<EOF
 [Desktop Entry]
 Name=ZapretPass
@@ -885,6 +887,8 @@ init_baseline_configs() {
         if [[ "${FILES_STATUS[$file]}" == "needs_create" || "$REFRESH_APP_ARTIFACTS" == "1" ]]; then
             echo "Создаю baseline: $file"
             mkdir -p "$(dirname "$file")"
+            # Файл мог остаться root-owned от прежней sudo-установки — удаляем перед созданием
+            rm -f "$file" 2>/dev/null || run_as_root rm -f "$file"
             # Копируем из assets/defaults если есть, иначе создаём пустой
             local asset_name
             asset_name=$(basename "$file")
