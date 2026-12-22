@@ -24,7 +24,7 @@ run_as_root() {
 }
 
 # === ДЕКЛАРАТИВНЫЕ СПИСКИ (канонические имена из deps.sh) ===
-declare -a PACKAGES_CORE=(build_tools git curl make gcc libcap libnetfilter_queue libmnl dns_utils iproute2)
+declare -a PACKAGES_CORE=(build_tools git curl make gcc libcap libnetfilter_queue libmnl libcap_dev libmnl_dev zlib_dev dns_utils iproute2)
 declare -a PACKAGES_UI=(python pyqt6 pyqt6_webengine)
 declare -a PACKAGES_DOT=(dnscrypt_proxy)
 
@@ -195,12 +195,8 @@ check_packages() {
     echo "Проверка установленных пакетов..."
     
     local all_packages=("${PACKAGES_CORE[@]}" "${PACKAGES_UI[@]}")
-    # Добавляем DOT-пакеты только если нет системного резолвера
-    if ! check_system_resolved; then
-        all_packages+=("${PACKAGES_DOT[@]}")
-    else
-        echo "  🟢 Системный резолвер найден — dnscrypt-proxy не устанавливается"
-    fi
+    # Всегда добавляем DOT-пакеты (управление через UI)
+    all_packages+=("${PACKAGES_DOT[@]}")
     
     for pkg in "${all_packages[@]}"; do
         if check_package_installed "$pkg"; then
@@ -916,6 +912,7 @@ execute_installation_plan() {
     install_missing_packages
     install_zapret_core
     install_zapret_configs
+    install_dnscrypt_proxy_unit
     create_missing_files
     setup_services
     init_baseline_configs
@@ -999,6 +996,63 @@ main() {
                 ;;
         esac
     fi
+}
+
+
+# ============================================================================
+# DNSCRYPT-PROXY: СОЗДАНИЕ ЮНИТА И КОНФИГА (управление через UI)
+# ============================================================================
+
+install_dnscrypt_proxy_unit() {
+    echo "Создание системного конфига и юнита dnscrypt-proxy..."
+    
+    local zapretpass_toml="/etc/dnscrypt-proxy/zapretpass.toml"
+    local zapretpass_unit="/etc/systemd/system/dnscrypt-proxy-zapretpass.service"
+    local asset_src="$APP_DIR/assets/defaults/dnscrypt-proxy.toml"
+    
+    # 1. Системный конфиг zapretpass.toml (только если не существует)
+    if [ ! -f "$zapretpass_toml" ]; then
+        if [ -f "$asset_src" ]; then
+            run_as_root mkdir -p /etc/dnscrypt-proxy
+            run_as_root cp "$asset_src" "$zapretpass_toml"
+            echo "  Создан $zapretpass_toml"
+            echo "[ACTION] config path=$zapretpass_toml status=installed" >> "$INSTALL_LOG"
+        else
+            echo "  ⚠ Ассет $asset_src не найден, конфиг не создан"
+        fi
+    else
+        echo "  $zapretpass_toml уже существует, пропуск"
+        echo "[ACTION] config path=$zapretpass_toml status=already_installed" >> "$INSTALL_LOG"
+    fi
+    
+    # 2. Systemd-юнит (но НЕ включаем — это задача UI)
+    if [ ! -f "$zapretpass_unit" ]; then
+        run_as_root bash -c "cat > '$zapretpass_unit'" << 'UNITEOF'
+[Unit]
+Description=DNSCrypt-proxy (ZapretPass managed)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dnscrypt-proxy --config /etc/dnscrypt-proxy/zapretpass.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+        echo "  Создан $zapretpass_unit"
+        echo "[ACTION] unit path=$zapretpass_unit status=installed" >> "$INSTALL_LOG"
+        
+        # Обновляем кэш systemd
+        run_as_root systemctl daemon-reload 2>/dev/null || true
+    else
+        echo "  $zapretpass_unit уже существует, пропуск"
+        echo "[ACTION] unit path=$zapretpass_unit status=already_installed" >> "$INSTALL_LOG"
+    fi
+    
+    echo "  ℹ Сервис НЕ запущен. Управление через UI ZapretPass."
 }
 
 main "$@"

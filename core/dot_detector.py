@@ -90,15 +90,22 @@ def _check_our_config_exists() -> bool:
 
 
 def can_manage_dot() -> bool:
-    """Разрешено ли управление DoT? True только если мы сами устанавливали dnscrypt-proxy."""
+    """Разрешено ли управление DoT? True если мы устанавливали пакет ИЛИ создали конфиг+юнит."""
+    # 1. Проверяем лог на маркер установки пакета
     log_path = Path(__file__).resolve().parent.parent / "data" / "logs" / "install.log"
-    if not log_path.exists():
-        return False
-    try:
-        content = log_path.read_text(encoding="utf-8", errors="ignore")
-        return "[ACTION] package name=dnscrypt-proxy" in content or "[ACTION] package name=dnscrypt_proxy" in content
-    except Exception:
-        return False
+    if log_path.exists():
+        try:
+            content = log_path.read_text(encoding="utf-8", errors="ignore")
+            if "[ACTION] package name=dnscrypt-proxy" in content or "[ACTION] package name=dnscrypt_proxy" in content:
+                return True
+        except Exception:
+            pass
+    
+    # 2. Fallback: проверяем наличие нашего конфига И юнита (для систем, где пакет ставился ранее)
+    config_path = Path("/etc/dnscrypt-proxy/zapretpass.toml")
+    unit_path = Path("/etc/systemd/system/dnscrypt-proxy-zapretpass.service")
+    return config_path.exists() and unit_path.exists()
+
 
 def detect_dot_status() -> DotDetectionResult:
     """

@@ -39,6 +39,26 @@ get_package_name() {
             esac
             ;;
         
+        libmnl_dev)
+            case "$pkg_manager" in
+                pacman) echo "libmnl" ;;
+                apt)    echo "libmnl-dev" ;;
+                dnf)    echo "libmnl-devel" ;;
+                apk)    echo "libmnl-dev" ;;
+                *)      echo "libmnl-dev" ;;
+            esac
+            ;;
+        
+        zlib_dev)
+            case "$pkg_manager" in
+                pacman) echo "zlib" ;;
+                apt)    echo "zlib1g-dev" ;;
+                dnf)    echo "zlib-devel" ;;
+                apk)    echo "zlib-dev" ;;
+                *)      echo "zlib-dev" ;;
+            esac
+            ;;
+        
         dns_utils)
             case "$pkg_manager" in
                 pacman) echo "bind-tools" ;;
