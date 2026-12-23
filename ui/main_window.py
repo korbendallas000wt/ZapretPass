@@ -82,12 +82,13 @@ class ServiceWorker(QThread):
 
 
 class DotToggleWorker(QThread):
-    """Фоновый поток для включения/выключения DoT через sudo."""
+    """Фоновый поток для команд zapretpass-dot.sh через sudo."""
     finished_signal = pyqtSignal(bool, str)
     
-    def __init__(self, action: str, password: str, parent=None):
+    def __init__(self, args, password: str, parent=None):
         super().__init__(parent)
-        self.action = action
+        # Совместимость: если пришёл строкой (старые вызовы) — оборачиваем в список
+        self.args = [args] if isinstance(args, str) else list(args)
         self.password = password
 
     def run(self):
@@ -98,7 +99,7 @@ class DotToggleWorker(QThread):
                 self.finished_signal.emit(False, f"Скрипт не найден: {script_path}\nЗапустите install.sh")
                 return
             process = subprocess.Popen(
-                ['sudo', '-S', script_path, self.action],
+                ['sudo', '-S', script_path] + self.args,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
             stdout, stderr = process.communicate(input=self.password + "\n", timeout=30)
@@ -773,7 +774,7 @@ class MainWindow(QMainWindow):
                     self._settings_dialog.on_sudo_result(False, "Неверный пароль sudo")
                 return
 
-        self._dot_worker = DotToggleWorker(cmd_list[1], password, self)
+        self._dot_worker = DotToggleWorker(cmd_list[1:], password, self)
         self._dot_worker.finished_signal.connect(self._on_dot_toggle_finished)
         self._dot_worker.start()
 
