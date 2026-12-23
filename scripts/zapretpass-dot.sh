@@ -34,7 +34,7 @@ wait_port() {
 wait_dns_ready() {
     local i=0
     while [ "$i" -lt 30 ]; do
-        if dig @127.0.0.1 example.com +short +time=1 +tries=1 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'; then
+        if dig @127.0.0.1 "probe$RANDOM.example.com" +time=1 +tries=1 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; then
             return 0
         fi
         sleep 1; i=$((i+1))
@@ -148,6 +148,71 @@ cmd_status() {
     [ -f "$NM_BACKUP" ] && echo "Бэкап NM: ✅ есть" || echo "Бэкап NM: ❌ нет"
 }
 
+active_iface() {
+    nmcli -t -f DEVICE,TYPE connection show --active 2>/dev/null \
+        | grep -E ':(802-3-ethernet|802-11-wireless)$' | head -1 | cut -d: -f1
+}
+
+# Read-only инфа для UI: соединение, метод, dns, шлюз, бэкап, статус системного резолва
+cmd_nm_info() {
+    local conn method dns auto gateway iface
+    conn=$(active_conn); method=""; dns=""; auto=""; gateway=""
+    if [ -n "$conn" ]; then
+        method=$(nmcli -t -f ipv4.method connection show "$conn" | cut -d: -f2-)
+        dns=$(nm_current_dns "$conn")
+        auto=$(nmcli -t -f ipv4.ignore-auto-dns connection show "$conn" | cut -d: -f2-)
+        iface=$(active_iface)
+        gateway=$(nmcli -t -f IP4.GATEWAY device show "$iface" 2>/dev/null | head -1 | cut -d: -f2-)
+    fi
+    local resolve="false"
+    timeout 3 getent hosts example.com >/dev/null 2>&1 && resolve="true"
+    CONN="$conn" METHOD="$method" DNS="$dns" AUTO="$auto" GW="$gateway" RESOLVE="$resolve" BACKUP="$NM_BACKUP" python3 - << 'PY'
+import json, os
+try:
+    b = json.load(open(os.environ["BACKUP"]))
+except Exception:
+    b = None
+print(json.dumps({"connection": os.environ["CONN"], "method": os.environ["METHOD"],
+                  "dns": os.environ["DNS"], "ignore_auto_dns": os.environ["AUTO"],
+                  "gateway": os.environ["GW"], "backup": b,
+                  "system_resolve": os.environ["RESOLVE"] == "true"}, ensure_ascii=False))
+PY
+}
+
+# Явный выбор DNS пользователем. --save-backup = обновить базу для отката (с согласия)
+cmd_nm_set_dns() {
+    check_root
+    local value="${1:-}" save=0
+    [ "${2:-}" = "--save-backup" ] && save=1
+    local conn; conn=$(active_conn)
+    [ -n "$conn" ] || { log_error "Нет активного соединения NM"; exit 1; }
+    local dns auto
+    case "$value" in
+        auto)  dns=""; auto="no" ;;
+        empty) dns=""; auto="yes" ;;
+        "")    log_error "Не указано значение DNS"; exit 1 ;;
+        *)     dns="$value"; auto="yes" ;;
+    esac
+    nmcli connection modify "$conn" ipv4.dns "$dns" ipv4.ignore-auto-dns "$auto"
+    nmcli connection up "$conn" >/dev/null
+    log_info "NM DNS установлен: dns='$dns', ignore-auto=$auto"
+    if [ "$save" = "1" ]; then
+        mkdir -p "$STATE_DIR"
+        CONN="$conn" DNS="$dns" AUTO="$auto" python3 - "$NM_BACKUP" << 'PY'
+import json, os, sys
+json.dump({"connection": os.environ["CONN"], "ipv4_dns": os.environ["DNS"],
+           "ipv4_ignore_auto_dns": os.environ["AUTO"]}, open(sys.argv[1], "w"),
+          ensure_ascii=False, indent=2)
+PY
+        log_info "Базовое состояние для отката обновлено (с согласия пользователя)"
+    fi
+    if timeout 3 getent hosts example.com >/dev/null 2>&1; then
+        log_info "✅ Системный резолв работает"
+    else
+        log_warn "⚠ Системный резолв не отвечает (пустой DNS или требуется DoH-браузер)"
+    fi
+}
+
 case "${1:-}" in
     start)      cmd_start ;;
     stop)       cmd_stop ;;
@@ -158,5 +223,7 @@ case "${1:-}" in
     enable)     cmd_start; cmd_enable_nm ;;
     disable)    cmd_disable_nm; cmd_stop ;;
     status)     cmd_status ;;
-    *) echo "Использование: $0 {start|stop|restart|status|enable-nm|disable-nm|rollback|enable|disable}"; exit 1 ;;
+    nm-info)    cmd_nm_info ;;
+    nm-set-dns) cmd_nm_set_dns "${2:-}" "${3:-}" ;;
+    *) echo "Использование: $0 {start|stop|restart|status|enable-nm|disable-nm|rollback|enable|disable|nm-info|nm-set-dns <auto|empty|IP,IP> [--save-backup]}"; exit 1 ;;
 esac
