@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ZapretPass Core - DoT Detector (ТЗ №44)
-Определение статуса защищённого DNS: наш модуль / системный / обычный / отсутствует.
+ZapretPass Core - DoT Detector (ТЗ №44, расширение)
+Определение статуса защищённого DNS: наш модуль / штатный / системный / обычный / отсутствует.
 """
 import subprocess
 import re
@@ -14,7 +14,7 @@ from pathlib import Path
 @dataclass
 class DotDetectionResult:
     """Результат детекции DoT/DoH."""
-    status: str  # "ours", "system", "plain", "none"
+    status: str  # "ours", "foreign", "system", "plain", "none"
     label: str   # Человеко-читаемое описание
     process: Optional[str] = None
     listen_addr: Optional[str] = None
@@ -38,10 +38,30 @@ def _run_cmd(cmd: list[str], timeout: int = 5) -> tuple[int, str, str]:
         return -1, "", str(e)
 
 
-def _check_process_running(process_name: str) -> bool:
-    """Проверяет, запущен ли процесс."""
-    code, stdout, _ = _run_cmd(['pgrep', '-f', process_name])
+def _check_our_unit_active() -> bool:
+    """Проверяет, активен ли наш юнит (надёжно через systemctl)."""
+    # 1. Проверяем наш юнит напрямую
+    code, _, _ = _run_cmd(['systemctl', 'is-active', '--quiet', 'dnscrypt-proxy-zapretpass.service'])
+    if code == 0:
+        return True
+    # 2. Fallback для не-systemd систем: ищем процесс с нашим конфигом
+    code, stdout, _ = _run_cmd(['pgrep', '-f', 'dnscrypt-proxy.*zapretpass\\.toml'])
     return code == 0 and stdout.strip() != ""
+
+
+def _check_foreign_dnscrypt() -> bool:
+    """Проверяет, активен ли штатный/чужой сервис dnscrypt-proxy (не наш)."""
+    # 1. Проверяем штатный юнит
+    code, _, _ = _run_cmd(['systemctl', 'is-active', '--quiet', 'dnscrypt-proxy.service'])
+    if code == 0:
+        return True
+    # 2. Fallback: ищем процесс с чужим конфигом (не нашим)
+    code, stdout, _ = _run_cmd(['pgrep', '-af', 'dnscrypt-proxy'])
+    if code == 0 and stdout.strip():
+        for line in stdout.strip().split('\n'):
+            if 'zapretpass.toml' not in line:
+                return True
+    return False
 
 
 def _get_listen_process(port: int = 53) -> dict[str, str]:
@@ -80,15 +100,6 @@ def _check_systemd_resolved_dot() -> bool:
     return "+DNSOverTLS" in stdout or "DNSOverTLS=yes" in stdout
 
 
-def _check_our_config_exists() -> bool:
-    """Проверяет наличие нашего конфига dnscrypt-proxy."""
-    config_paths = [
-        "/etc/dnscrypt-proxy/zapretpass.toml",
-        "/opt/zapret/assets/defaults/dnscrypt-proxy.toml"
-    ]
-    return any(Path(p).exists() for p in config_paths)
-
-
 def can_manage_dot() -> bool:
     """Разрешено ли управление DoT? True если мы устанавливали пакет ИЛИ создали конфиг+юнит."""
     # 1. Проверяем лог на маркер установки пакета
@@ -112,8 +123,8 @@ def detect_dot_status() -> DotDetectionResult:
     Определяет статус защищённого DNS.
     Возвращает структуру с результатами для UI.
     """
-    # 1. Наш модуль (dnscrypt-proxy с нашим конфигом)
-    if _check_process_running('dnscrypt-proxy') and _check_our_config_exists():
+    # 1. Наш юнит (проверяем надёжно через юнит, а не просто по имени процесса)
+    if _check_our_unit_active():
         # Получаем версию
         code, stdout, _ = _run_cmd(['dnscrypt-proxy', '-version'])
         version = stdout.strip().split('\n')[0] if code == 0 else None
@@ -129,12 +140,21 @@ def detect_dot_status() -> DotDetectionResult:
         return DotDetectionResult(
             status="ours",
             label="🟢 ZapretPass DoT активен",
-            process="dnscrypt-proxy",
+            process="dnscrypt-proxy-zapretpass",
             listen_addr=listen_addr,
             version=version
         )
     
-    # 2. Системный DoT (systemd-resolved с DNSOverTLS=yes)
+    # 2. Штатный/чужой сервис dnscrypt-proxy (пакетный, не наш)
+    if _check_foreign_dnscrypt():
+        return DotDetectionResult(
+            status="foreign",
+            label="🔒 Сторонний dnscrypt-proxy активен (штатный сервис)",
+            process="dnscrypt-proxy (штатный)",
+            error="Остановите его для использования ZapretPass DoT: sudo systemctl disable --now dnscrypt-proxy.service"
+        )
+    
+    # 3. Системный DoT (systemd-resolved с DNSOverTLS=yes)
     if _check_systemd_resolved_dot():
         return DotDetectionResult(
             status="system",
@@ -143,7 +163,7 @@ def detect_dot_status() -> DotDetectionResult:
             listen_addr="127.0.0.53:53"
         )
     
-    # 3. Другой DoT (stubby, AdGuard Home)
+    # 4. Другой DoT (stubby, AdGuard Home)
     listeners = _get_listen_process(53)
     dot_processes = ['stubby', 'adguardhome', 'unbound']
     for addr, proc in listeners.items():
@@ -155,7 +175,7 @@ def detect_dot_status() -> DotDetectionResult:
                 listen_addr=addr
             )
     
-    # 4. Обычный резолвер без шифрования
+    # 5. Обычный резолвер без шифрования
     plain_processes = ['dnsmasq', 'connman', 'systemd-resolved']
     for addr, proc in listeners.items():
         if proc in plain_processes:
@@ -166,7 +186,7 @@ def detect_dot_status() -> DotDetectionResult:
                 listen_addr=addr
             )
     
-    # 5. Нет резолвера
+    # 6. Нет резолвера
     return DotDetectionResult(
         status="none",
         label="⚪ Нет локального резолвера",
