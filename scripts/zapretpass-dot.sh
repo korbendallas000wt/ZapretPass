@@ -30,15 +30,21 @@ wait_port() {
     while [ "$i" -lt 10 ]; do port_ready && return 0; sleep 1; i=$((i+1)); done
     return 1
 }
-# Ждём, пока НАШ резолвер реально начнёт отвечать (раз в секунду, до 30с)
+# Ждём, пока НАШ резолвер реально начнёт отвечать на DNS-запросы
+# После старта порта даём 3с на внутреннюю инициализацию, потом проверяем с ретраями
 wait_dns_ready() {
-    local i=0
-    while [ "$i" -lt 30 ]; do
-        if dig @127.0.0.1 "probe$RANDOM.example.com" +time=1 +tries=1 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; then
+    local max_wait="${1:-60}" i=0
+    log_step "Жду готовности резолвера (инициализация + upstream, до ${max_wait}с)..."
+    # Пауза на внутреннюю инициализацию dnscrypt-proxy после открытия порта
+    sleep 3
+    while [ "$i" -lt "$max_wait" ]; do
+        if dig @127.0.0.1 "probe$RANDOM.example.com" +time=2 +tries=1 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; then
+            log_info "✅ Резолвер готов (через $((i+3))с после старта порта)"
             return 0
         fi
         sleep 1; i=$((i+1))
     done
+    log_error "Резолвер не отвечает за $((max_wait+3))с"
     return 1
 }
 
@@ -94,6 +100,8 @@ cmd_start() {
         systemctl start "$UNIT"
     fi
     wait_port || { log_error "Порт 53 не поднялся за 10с: journalctl -u $UNIT"; exit 1; }
+    # Ждём upstream даже при start (для автозапуска после reboot)
+    wait_dns_ready 60 || log_warn "⚠ Upstream не ответил за 60с — DNS может не работать до прогрева"
     log_info "✅ $UNIT активен, 127.0.0.1:53 слушается"
 }
 
@@ -112,8 +120,7 @@ cmd_enable_nm() {
     check_root; require_systemd
     systemctl is-active --quiet "$UNIT" || { log_error "Юнит не активен — сначала start"; exit 1; }
     port_ready || { log_error "Порт 53 не слушается — NM НЕ переключаю"; exit 1; }
-    log_step "Жду, пока наш резолвер начнёт отвечать (раз в секунду, до 30с)..."
-    wait_dns_ready || { log_error "Резолвер не отвечает за 30с — NM НЕ переключаю"; exit 1; }
+    wait_dns_ready 60 || { log_error "Резолвер не отвечает за 60с — NM НЕ переключаю"; exit 1; }
     local conn; conn=$(active_conn)
     [ -n "$conn" ] || { log_error "Нет активного соединения NM"; exit 1; }
     backup_nm "$conn"
