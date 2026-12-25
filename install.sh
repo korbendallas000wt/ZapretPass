@@ -32,6 +32,7 @@ declare -a FILES_LAUNCHER=("$APP_DIR/zapretpass.sh")
 declare -a FILES_DOT=(
     "/opt/zapret/scripts/zapretpass-dot.sh"
     "/opt/zapret/assets/defaults/dnscrypt-proxy.toml"
+    "/opt/zapret/scripts/zapretpass-dot-activator.sh"
 )
 declare -a FILES_BASELINE=(
     "$APP_DIR/data/baseline/config"
@@ -684,6 +685,7 @@ EOF
             case "$(basename "$file")" in
                 zapretpass-dot.sh)   asset_src="$APP_DIR/scripts/zapretpass-dot.sh" ;;
                 dnscrypt-proxy.toml) asset_src="$APP_DIR/assets/defaults/dnscrypt-proxy.toml" ;;
+                zapretpass-dot-activator.sh) asset_src="$APP_DIR/scripts/zapretpass-dot-activator.sh" ;;
             esac
             if [ -n "$asset_src" ] && [ -f "$asset_src" ]; then
                 run_as_root cp "$asset_src" "$file"
@@ -1056,6 +1058,18 @@ UNITEOF
         echo "[ACTION] unit path=$zapretpass_unit status=already_installed" >> "$INSTALL_LOG"
     fi
     
+    
+    # 3. Unit-файл активатора DoT v3
+    local activator_unit="/etc/systemd/system/zapretpass-dot-activator.service"
+    if [ ! -f "$activator_unit" ]; then
+        run_as_root bash -c "printf '[Unit]\nDescription=ZapretPass DoT Activator (fallback on boot)\nAfter=dnscrypt-proxy-zapretpass.service network-online.target\nWants=dnscrypt-proxy-zapretpass.service\nConditionPathExists=/opt/zapret/scripts/zapretpass-dot-activator.sh\n\n[Service]\nType=oneshot\nExecStart=/opt/zapret/scripts/zapretpass-dot-activator.sh\nTimeoutStartSec=120\nRemainAfterExit=no\n\n[Install]\nWantedBy=multi-user.target\n' > '$activator_unit'"
+        echo "  Создан $activator_unit"
+        echo "[ACTION] unit path=$activator_unit status=installed" >> "$INSTALL_LOG"
+        run_as_root systemctl daemon-reload 2>/dev/null || true
+    else
+        echo "  $activator_unit уже существует, пропуск"
+        echo "[ACTION] unit path=$activator_unit status=already_installed" >> "$INSTALL_LOG"
+    fi
     echo "  ℹ Сервис НЕ запущен. Управление через UI ZapretPass."
 }
 

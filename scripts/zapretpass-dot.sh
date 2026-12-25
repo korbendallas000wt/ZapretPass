@@ -5,6 +5,7 @@
 set -e
 
 UNIT="dnscrypt-proxy-zapretpass"
+ACTIVATOR_UNIT="zapretpass-dot-activator.service"
 CONFIG="/etc/dnscrypt-proxy/zapretpass.toml"
 STATE_DIR="/var/lib/zapretpass"
 NM_BACKUP="$STATE_DIR/nm-backup.json"
@@ -143,6 +144,7 @@ cmd_rollback() {
     cmd_disable_nm
     systemctl stop "$UNIT" 2>/dev/null || true
     systemctl disable "$UNIT" 2>/dev/null || true
+    systemctl disable "$ACTIVATOR_UNIT" 2>/dev/null || true
     log_info "✅ Полный откат выполнен"
 }
 
@@ -227,8 +229,8 @@ case "${1:-}" in
     enable-nm)  cmd_enable_nm ;;
     disable-nm) cmd_disable_nm ;;
     rollback)   cmd_rollback ;;
-    enable)     cmd_start; cmd_enable_nm ;;
-    disable)    cmd_disable_nm; cmd_stop ;;
+    enable)     cmd_start; cmd_enable_nm; systemctl enable --now "$ACTIVATOR_UNIT" 2>/dev/null; log_info "✅ Активатор включён" ;;
+    disable)    cmd_disable_nm; systemctl disable --now "$ACTIVATOR_UNIT" 2>/dev/null; log_info "ℹ️ Активатор выключен"; cmd_stop ;;
     status)     cmd_status ;;
     nm-info)    cmd_nm_info ;;
     nm-set-dns) cmd_nm_set_dns "${2:-}" "${3:-}" ;;

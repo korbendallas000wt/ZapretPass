@@ -389,6 +389,13 @@ selfdestruct_services() {
 
     if [ "$SKIP_DOT" -eq 0 ]; then
         remove_service_completely "dnscrypt-proxy" "package"
+        # Удаление юнита активатора DoT v3
+        local activator_unit="/etc/systemd/system/zapretpass-dot-activator.service"
+        if [ -f "$activator_unit" ]; then
+            run_as_root systemctl disable --now zapretpass-dot-activator.service 2>/dev/null || true
+            run_as_root rm -f "$activator_unit"
+            echo "  Удалён $activator_unit"
+        fi
         run_as_root pkill -x dnscrypt-proxy 2>/dev/null || true
     fi
 
